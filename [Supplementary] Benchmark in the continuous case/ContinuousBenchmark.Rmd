@@ -1,0 +1,1160 @@
+---
+title: "Benchmark study of twCRPS1 and twCRPS2 on continuous test functions"
+author: "Athénaïs Gautier"
+date: "`r format(Sys.Date(), '%Y-%m-%d')`"
+output:
+  bookdown::html_document2:
+    toc: true
+    number_sections: true
+    fig_caption: true
+  bookdown::pdf_document2:
+    toc: true
+    number_sections: true
+    fig_caption: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# Motivation
+
+This document provides supplementary numerical experiments accompanying the paper. While the main manuscript focuses on the Photoswitch dataset with Tanimoto kernel, the present benchmark investigates the behaviour of the proposed acquisition criteria, twCRPS1 and twCRPS2, on a collection of synthetic continuous test functions.
+
+The objective of these experiments is to assess the robustness and empirical performance of the proposed methods in controlled settings where the dimensionality, geometry, and regularity of the objective functions can be varied systematically. In particular, we consider three classical benchmark functions evaluated in several input dimensions.
+
+All surrogate models are based on Gaussian process regression using a Matérn 5/2 covariance kernel, and noisy observations with known noise. The benchmark compares random acquisition with TMSE, TIMSE, SUR based on the Bernoulli variance criterion, and the proposed twCRPS1 and twCRPS2 acquisition functions.
+
+The experiments rely on an extended version of the \texttt{KrigInv} package in which the four proposed acquisition criteria (twCRPS1, twCRPS2, ItwCRPS1 and ItwCRPS2) have been implemented within the existing sequential design framework. The code used to reproduce the benchmark is available from the authors upon request.
+
+# Benchmark functions
+
+In this section, we consider four benchmark functions, selected to cover complementary situations for the
+assessment of sequential learning criteria:
+
+- **Branin**: a classical 2-dimensional multimodal function, convenient for visualisation,
+- **Hartmann-3D**: a classical 3-dimensional multimodal benchmark on the unit cube,
+- **Borehole**: a more challenging, 8-dimensional engineering benchmark representing water flow through a borehole,
+- **Wingweight**, a ten-dimensional engineering benchmark arising from aircraft wing design, characterized by nonlinear interactions.
+
+For each benchmark, we specify a threshold $T$, run sequential enrichment with
+several criteria from `KrigInv`, and compare the resulting estimated excursion sets.
+
+## Branin function
+
+The Branin (or Branin-Hoo) function is one of the standard low-dimensional test functions for global optimization and surrogate-model benchmarking. It is defined on $[-5,10] \times [0,15]$. Because of its 2-dimensional structure, it is especially convenient for plotting the response surface and the sequentially selected points.
+
+```{r braninfun}
+# Branin function
+# Domain:
+#   x1 in [-5, 10]
+#   x2 in [0, 15]
+
+branin <- function(x) {
+  x <- as.matrix(x)
+  if (ncol(x) != 2) stop("branin expects 2 columns.")
+  
+  lower <- c(-5, 0)
+  upper <- c(10, 15)
+  
+  x <- sweep(x, 2, upper - lower, "*")
+  x <- sweep(x, 2, lower, "+")
+  
+  x1 <- x[, 1]
+  x2 <- x[, 2]
+  
+  a <- 1
+  b <- 5.1 / (4 * pi^2)
+  c <- 5 / pi
+  r <- 6
+  s <- 10
+  t <- 1 / (8 * pi)
+  
+  y <- a * (x2 - b * x1^2 + c * x1 - r)^2 + s * (1 - t) * cos(x1) + s
+  as.numeric(y)
+}
+
+branin_domain <- data.frame(var   = c("x1", "x2"),
+                            lower = c(-5, 0),
+                            upper = c(10, 15))
+```
+
+
+
+## Hartmann 3-dimensional function
+
+The Hartmann-3D function is defined on the unit cube $(0,1)^3$. 
+
+```{r hartmann3fun}
+# Hartmann 3D function
+# Domain:
+#   x1, x2, x3 in [0, 1]
+
+hartmann3 <- function(x) {
+  x <- as.matrix(x)
+  if (ncol(x) != 3) stop("hartmann3 expects 3 columns.")
+  
+  alpha <- c(1.0, 1.2, 3.0, 3.2)
+  
+  A <- matrix(
+    c(3.0, 10, 30,
+      0.1, 10, 35,
+      3.0, 10, 30,
+      0.1, 10, 35),
+    nrow = 4, byrow = TRUE
+  )
+  
+  P <- 1e-4 * matrix(
+    c(3689, 1170, 2673,
+      4699, 4387, 7470,
+      1091, 8732, 5547,
+      381, 5743, 8828),
+    nrow = 4, byrow = TRUE
+  )
+  
+  y <- apply(x, 1, function(xx) {
+    -sum(alpha * exp(-rowSums(A * (matrix(xx, nrow = 4, ncol = 3, byrow = TRUE) - P)^2)))
+  })
+  
+  as.numeric(y)
+}
+
+hartmann3_domain <- data.frame(
+  var   = c("x1", "x2", "x3"),
+  lower = c(0, 0, 0),
+  upper = c(1, 1, 1)
+)
+```
+
+
+## Borehole function
+
+The Borehole function is an 8-dimensional benchmark arising from a simplified physical model of water flow through a borehole. It is widely used in computer experiments and surrogate modeling because it combines moderate dimension, heterogeneous input scales, and an interpretable engineering meaning. It is therefore well suited for testing the robustness of learning criteria beyond toy low-dimensional examples.
+
+```{r boreholefun}
+# Borehole function
+# Domain:
+#   rw in [0.05, 0.15]
+#   r  in [100, 50000]
+#   Tu in [63070, 115600]
+#   Hu in [990, 1110]
+#   Tl in [63.1, 116]
+#   Hl in [700, 820]
+#   L  in [1120, 1680]
+#   Kw in [9855, 12045]
+
+borehole <- function(x) {
+  x <- as.matrix(x)
+  if (ncol(x) != 8) stop("borehole expects 8 columns.")
+  
+  lower <- c(0.05, 100, 63070, 990, 63.1, 700, 1120, 9855)
+  upper <- c(0.15, 50000, 115600, 1110, 116, 820, 1680, 12045)
+  
+  x <- sweep(x, 2, upper - lower, "*")
+  x <- sweep(x, 2, lower, "+")
+  
+  rw <- x[, 1]
+  r  <- x[, 2]
+  Tu <- x[, 3]
+  Hu <- x[, 4]
+  Tl <- x[, 5]
+  Hl <- x[, 6]
+  L  <- x[, 7]
+  Kw <- x[, 8]
+  
+  num <- 2 * pi * Tu * (Hu - Hl)
+  den <- log(r / rw) * (1 + (2 * L * Tu) / (log(r / rw) * rw^2 * Kw) + Tu / Tl)
+  
+  y <- num / den
+  as.numeric(y)
+}
+
+borehole_domain <- data.frame(
+  var   = c("rw", "r", "Tu", "Hu", "Tl", "Hl", "L", "Kw"),
+  lower = c(0.05, 100, 63070, 990, 63.1, 700, 1120, 9855),
+  upper = c(0.15, 50000, 115600, 1110, 116, 820, 1680, 12045)
+)
+```
+
+
+
+## Wing Weight function
+
+The Wing Weight function is a 10-dimensional engineering benchmark modelling the weight of a light aircraft wing. It is commonly used in computer experiments and surrogate modelling because it combines moderate input dimension, heterogeneous physical scales, and nonlinear interactions between design variables.
+
+Compared with the Branin, Hartmann-3D, and Borehole functions, this benchmark provides an additional high-dimensional test case with an explicit engineering interpretation. It is therefore useful for assessing the scalability and robustness of the sequential enrichment criteria.
+
+```{r wingweightfun}
+# Wing Weight function
+# Domain:
+#   Sw  in [150, 200]      wing area
+#   Wfw in [220, 300]      weight of fuel in the wing
+#   A   in [6, 10]         aspect ratio
+#   Lam in [-10, 10]       quarter-chord sweep, degrees
+#   q   in [16, 45]        dynamic pressure at cruise
+#   lam in [0.5, 1]        taper ratio
+#   tc  in [0.08, 0.18]    aerofoil thickness-to-chord ratio
+#   Nz  in [2.5, 6]        ultimate load factor
+#   Wdg in [1700, 2500]    flight design gross weight
+#   Wp  in [0.025, 0.08]   paint weight
+
+wingweight <- function(x) {
+  x <- as.matrix(x)
+  if (ncol(x) != 10) stop("wingweight expects 10 columns.")
+  
+  lower <- c(150, 220, 6, -10, 16, 0.5, 0.08, 2.5, 1700, 0.025)
+  upper <- c(200, 300, 10, 10, 45, 1, 0.18, 6, 2500, 0.08)
+  
+  x <- sweep(x, 2, upper - lower, "*")
+  x <- sweep(x, 2, lower, "+")
+  
+  Sw  <- x[, 1]
+  Wfw <- x[, 2]
+  A   <- x[, 3]
+  Lam <- x[, 4] * pi / 180
+  q   <- x[, 5]
+  lam <- x[, 6]
+  tc  <- x[, 7]
+  Nz  <- x[, 8]
+  Wdg <- x[, 9]
+  Wp  <- x[, 10]
+  
+  fact1 <- 0.036 * Sw^0.758 * Wfw^0.0035
+  fact2 <- (A / cos(Lam)^2)^0.6
+  fact3 <- q^0.006 * lam^0.04
+  fact4 <- (100 * tc / cos(Lam))^(-0.3)
+  fact5 <- (Nz * Wdg)^0.49
+  
+  y <- fact1 * fact2 * fact3 * fact4 * fact5 + Sw * Wp
+  
+  as.numeric(y)
+}
+
+wingweight_domain <- data.frame(
+  var = c("Sw", "Wfw", "A", "Lam", "q", "lam", "tc", "Nz", "Wdg", "Wp"),
+  lower = c(150, 220, 6, -10, 16, 0.5, 0.08, 2.5, 1700, 0.025),
+  upper = c(200, 300, 10, 10, 45, 1, 0.18, 6, 2500, 0.08)
+)
+```
+
+# Code to run the benchmark
+
+For each benchmark function, the excursion threshold $T$ is selected such that the corresponding excursion region represents approximately $10\%$ of the input domain volume. This choice yields non-trivial excursion sets while avoiding degenerate situations where the exceedance region is either too small or too large.
+
+The `KrigInv` package was extended to incorporate the proposed twCRPS1 and twCRPS2 acquisition criteria, allowing a unified implementation framework and a fair computational comparison between all sequential enrichment strategies.
+
+For each benchmark problem, we perform $10$ independent Monte Carlo repetitions. Each replication starts from an initial Latin Hypercube Sampling (LHS) design of size $5 \times d$, where $d$ denotes the input dimension. Sequential enrichment is then carried out for $20 \times d$ iterations.
+
+The resulting experimental settings are summarised in Table \@ref(tab:benchmark-settings).
+
+```{r benchmark-settings, echo=FALSE}
+benchmark_settings <- data.frame(
+  Function = c("Branin", "Hartmann-3D", "Borehole", "Wing weight"),
+  Dimension = c(2, 3, 8, 10),
+  Initial_design = c(10, 15, 40, 50),
+  Sequential_steps = c(40, 60, 160, 200),
+  Final_design_size = c(50, 75, 200, 250)
+)
+
+knitr::kable(
+  benchmark_settings,
+  caption = "Benchmark settings for the sequential design experiments."
+)
+```
+
+At each sequential enrichment step, the fitted Gaussian process model is saved and used for posterior performance evaluation on an independent reference design.
+The same performance metrics as in the main paper are reported: sensitivity, precision, Root Mean Squared Error ($RMSE$) targeting the whole domain, $RMSE_{\Gamma}$ targeting points actually lying in the excursion set, and $RMSE_{p}$ targeting points which are classified by the GP to be in the excursion set, and the CRPS-based evaluation metrics $\overline{\mathrm{CRPS}}$, $\overline{\mathrm{CRPS}}_{\gamma_1}$ and $\overline{\mathrm{CRPS}}_{\gamma_2}$, indicating that we consider the mean value over the validation points
+
+The following code initialises the benchmark.
+```{r}
+setwd("C:/Users/agautier/Desktop/TanimotoAndCo")
+library(devtools)
+devtools::load_all("./KrigInv")
+library(DiceKriging)
+library(DiceDesign)
+library(statmod)
+
+set.seed(123)
+
+# List of functions
+benchmark_funs <- list(
+  branin    = list(fun = branin,    dim = 2, sigma2noise = 26,
+                   domain = branin_domain, threshold = c(130)),
+  hartmann3 = list(fun = hartmann3, dim = 3, sigma2noise = 0.009,
+                   domain = hartmann3_domain, threshold = c(-0.05)),
+  borehole  = list(fun = borehole,  dim = 8, sigma2noise = 21,
+                   domain = borehole_domain, threshold = c(140)),
+  wingweight  = list(fun = wingweight,  dim = 10, sigma2noise = 23,
+                     domain = borehole_domain, threshold = c(330))
+)
+
+# strategies in KrigInv
+strategies <- list(
+  random = list(method = "random",    method.param = NULL),
+  tmse = list(method = "tmse",    method.param = NULL),
+  timse = list(method = "timse",    method.param = NULL),
+  sur    = list(method = "sur",    method.param = NULL),
+  ItwCRPS1    = list(method = "ItwCRPS1",    method.param = NULL),
+  ItwCRPS2    = list(method = "ItwCRPS2",    method.param = NULL),
+  twCRPS1    = list(method = "twCRPS1",    method.param = NULL),
+  twCRPS2    = list(method = "twCRPS2",    method.param = NULL))
+
+# general parameters
+n_rep <- 10
+```
+
+```{r}
+library(gridExtra)
+library(scales)
+library(ggplot2)
+library(viridis)
+
+one_step_EGI <- function(fun, model, strategy, T, new.noise.var=0, 
+                         method.param=NULL, plot_surface=FALSE, grid_size = 21,
+                         sigma2_gamma=1, non_noisy_fun=NULL, n.points=50,
+                         seed=NULL){
+  dim <- model@d
+  if(dim != 2){
+    plot_surface <- FALSE
+  }
+  if (strategy == "random") {
+    if(!is.null(seed)){
+      set.seed(seed)
+    }
+    x_new <- runif(dim)
+    y_new <- as.numeric(fun(t(x_new))) 
+    res <- list(par = x_new,
+                value=y_new)
+    
+    if(plot_surface){
+      x1 <- seq(0, 1, length.out = grid_size)
+      x2 <- seq(0, 1, length.out = grid_size)
+      grid0 <- expand.grid(V1 = x1, V2 = x1)
+      res0 <- list(allvalues = 0*grid[,])
+    }
+  } else{
+    if(dim == 2){
+      x1 <- seq(0, 1, length.out = grid_size)
+      x2 <- seq(0, 1, length.out = grid_size)
+      grid0 <- expand.grid(V1 = x1, V2 = x1)
+    }else{
+      grid0 <- data.frame(lhsDesign(grid_size^2, dimension=dim, 
+                                    randomized=FALSE, seed = seed)$design)
+      colnames(grid0) <- paste0("V", seq(dim))
+    }
+    optimcontrol0 <- list(
+      method = "discrete",
+      optim.points = as.matrix(grid0))
+    
+    optimcontrol <- list(method="genoud",
+                         pop.size=25*dim,
+                         max.generations = 100,
+                         print.level = 0,
+                         parinit = rep(0, dim))
+    if (strategy %in% c("tmse", "twCRPS1", "twCRPS2")) {
+      if(strategy == "tmse"){
+        method.param <- 1e-6
+      }
+      if(strategy == "twCRPS1"){
+        method.param <- 1e-12
+      }
+      if(strategy == "twCRPS2"){
+        method.param <- list(eps=1e-12, sigma2_gamma = sigma2_gamma)
+      }
+      
+      res0 <- suppressMessages(EGI(T=T,
+                                   model = model,
+                                   method = strategy,
+                                   method.param = method.param,
+                                   fun= fun,
+                                   iter = 1,
+                                   lower=rep(0, dim),
+                                   upper=rep(1, dim),
+                                   new.noise.var =  new.noise.var,
+                                   optimcontrol = optimcontrol0))
+      x0 <- as.numeric(res0$par)
+      optimcontrol$parinit <- x0
+      res <- try(suppressMessages(EGI(T=T,
+                                      model = model,
+                                      method = strategy,
+                                      method.param = method.param,
+                                      fun= fun,
+                                      iter = 1,
+                                      lower=rep(0, dim),
+                                      upper=rep(1, dim),
+                                      new.noise.var =  new.noise.var,
+                                      optimcontrol = optimcontrol)))
+    } else {
+      method.param <- NULL
+      if (strategy == "ItwCRPS1" ) {
+        method.param <- list(n_gh=30)
+        integcontrol <- list(distrib="ItwCRPS1", n.points=n.points)
+      }else if (strategy == "ItwCRPS2" ) {
+        method.param <- list(sigma2_gamma=sigma2_gamma)
+        integcontrol <- list(distrib="ItwCRPS2", n.points=n.points)
+      } else if (strategy == "timse") {
+        integcontrol <- list(distrib="timse", n.points=n.points)
+      }else if (strategy == "sur") {
+        integcontrol <- list(distrib="sur", n.points=n.points)
+      }
+      
+      if(!is.null(seed)){
+        set.seed(seed)
+      }
+      res0 <- suppressMessages(EGIparallel(T=T,
+                                           model = model,
+                                           method = strategy,
+                                           fun= fun,
+                                           iter = 1,
+                                           lower=rep(0, dim),
+                                           upper=rep(1, dim),
+                                           method.param=method.param,
+                                           new.noise.var =  new.noise.var,
+                                           optimcontrol = optimcontrol0,
+                                           integcontrol = integcontrol,
+                                           batchsize = 1))
+      
+      x0 <- as.numeric(res0$par)
+      optimcontrol$parinit <- x0
+      
+      if(!is.null(seed)){
+        set.seed(seed)
+      }
+      res <- try(suppressMessages(EGIparallel(T=T,
+                                              model = model,
+                                              method = strategy,
+                                              fun= fun,
+                                              iter = 1,
+                                              lower=rep(0, dim),
+                                              upper=rep(1, dim),
+                                              method.param=method.param,
+                                              new.noise.var =  new.noise.var,
+                                              optimcontrol = optimcontrol,
+                                              integcontrol = integcontrol,
+                                              batchsize = 1)))
+      if(res0$lastvalue < res$lastvalue){
+        res$par <- res0$par
+        res$value <- res0$value
+        res$lastvalue <- res0$lastvalue
+      }
+      if(inherits(res, "try-error")){ res <- res0}
+    }
+  }
+  x_new <- res$par
+  y_new <- res$value
+  plot_final <- NULL
+  if(plot_surface){
+    x1 <- seq(0, 1, length.out = 101)
+    x2 <- seq(0, 1, length.out = 101)
+    grid <- expand.grid(V1 = x1, V2 = x1)
+    pred <- predict(
+      model,
+      newdata = grid,
+      type = "UK",
+      se.compute = TRUE
+    )
+    
+    pn <- excursion_probability(
+      mn = pred$mean,
+      sn = pred$sd,
+      T = T
+    )
+    
+    alpha_v <- KrigInv:::vorob_threshold(pn)
+    
+    df <- data.frame(
+      x1 = grid[, 1],
+      x2 = grid[, 2],
+      truth = as.numeric(non_noisy_fun(grid)),
+      mean = pred$mean,
+      sd = pred$sd,
+      pn = pn
+    )
+    df2 <- data.frame(
+      x1 = grid0[, 1],
+      x2 = grid0[, 2],
+      crit = res0$allvalues
+    )
+    df_long <- rbind(
+      data.frame(df[, c("x1", "x2")], panel = "True function", value = df$truth),
+      data.frame(df[, c("x1", "x2")], panel = "GP mean",       value = df$mean)
+    )
+    
+    df_long$panel <- factor(
+      df_long$panel,
+      levels = c("True function", "GP mean")
+    )
+    
+    p <- ggplot(df_long, aes(x = x1, y = x2, fill = value)) +
+      geom_raster() +
+      scale_fill_viridis_c() +
+      coord_equal() +
+      theme_minimal() +
+      facet_wrap(~ panel, ncol = 3) +
+      geom_contour(
+        data = rbind(transform(df, panel = "True function"), 
+                     transform(df, panel = "GP mean")),
+        aes(x = x1, y = x2, z = truth),
+        breaks = T,
+        inherit.aes = FALSE,
+        colour = "white", 
+        linewidth = 0.5) +
+      geom_contour(
+        data = transform(df, panel = factor("GP mean", levels = levels(df_long$panel))),
+        aes(x = x1, y = x2, z = pn),
+        breaks = alpha_v,
+        inherit.aes = FALSE,
+        colour = "grey",
+        linetype = "dashed",
+        linewidth = 0.8) +
+      geom_point(data = as.data.frame(model@X),
+                 aes(x = .data[[colnames(model@X)[1]]],
+                     y = .data[[colnames(model@X)[2]]]),
+                 inherit.aes = FALSE,
+                 colour = "lightgrey",
+                 pch = 1,
+                 size = 1.5) +
+      geom_point(data.frame(x1 = x_new[1],
+                            x2 = x_new[2]),
+                 mapping=aes(x = x1, y = x2),
+                 inherit.aes = FALSE,
+                 shape=23,
+                 color="red", fill="red")+
+      theme(
+        legend.key.width  = grid::unit(0.2, "cm"),
+        legend.key.height = grid::unit(0.5, "cm")
+      )
+    
+    
+    p_sd <- ggplot(df, aes(x = x1, y = x2, fill = sd)) +
+      geom_raster() +
+      scale_fill_viridis_c() +
+      coord_equal() +
+      theme_minimal() +
+      geom_point(data = as.data.frame(model@X),
+                 aes(x = .data[[colnames(model@X)[1]]],
+                     y = .data[[colnames(model@X)[2]]]),
+                 inherit.aes = FALSE,
+                 colour = "lightgrey",
+                 pch = 1,
+                 size = 1.5) +
+      theme(
+        legend.key.width  = grid::unit(0.2, "cm"),
+        legend.key.height = grid::unit(0.5, "cm")
+      )
+    
+    p_crit <- ggplot(df2, aes(x = x1, y = x2, fill = crit)) +
+      geom_raster() +
+      scale_fill_viridis_c(option="inferno", direction =-1,
+                           labels = scales::label_scientific(digits = 2),
+                           limits = c(min(res0$allvalues, res$lastvalue, na.rm = TRUE), 
+                                      max(res0$allvalues, res$lastvalue, na.rm = TRUE))) +
+      coord_equal() +
+      theme_minimal() +
+      geom_point(data = as.data.frame(model@X),
+                 aes(x = .data[[colnames(model@X)[1]]],
+                     y = .data[[colnames(model@X)[2]]]),
+                 inherit.aes = FALSE,
+                 colour = "lightgrey",
+                 pch = 1,
+                 size = 1.5) +
+      geom_point(data=data.frame(x1 = x_new[1],
+                                 x2 = x_new[2],
+                                 crit = res$lastvalue),
+                 shape=23,
+                 color="red")+
+      theme(
+        legend.key.width  = grid::unit(0.2, "cm"),
+        legend.key.height = grid::unit(0.5, "cm")
+      )
+    # +
+    #   geom_point(data.frame(x1 = x0[1],
+    #                         x2 = x0[2],
+    #                         crit = res0$lastvalue),
+    #              mapping=aes(x = x1, y = x2, fill = crit),
+    #              shape=21,
+    #              inherit.aes = FALSE,
+    #              colour = "orange",
+    #              size = 1.5) 
+    plot_final <- gridExtra::grid.arrange(
+      p,
+      gridExtra::arrangeGrob(p_sd, p_crit, ncol = 2),
+      ncol = 1,
+      heights = c(1.0, 1),
+      top = grid::textGrob(
+        sprintf("Size of the data set: %d, next point (red losange) selected by %s",
+                model@n, strategy),
+        gp = grid::gpar(fontsize = 14, fontface = "bold")
+      )
+    )
+  }
+  return(list(x_new = x_new,
+              y_new = y_new,
+              plot_final=plot_final))
+}
+
+```
+
+The following loop runs the benchmark.
+
+```{r eval=FALSE}
+for(rep_id in seq(1, 10)){
+  for(fname in c("branin", "hartmann3", "borehole", "wingweight")){
+    fun_current <- benchmark_funs[[fname]]$fun
+    domain <- benchmark_funs[[fname]]$domain
+    threshold <-  benchmark_funs[[fname]]$threshold
+    dim <-  benchmark_funs[[fname]]$dim
+    sigma2noise <-  benchmark_funs[[fname]]$sigma2noise
+    
+    n_init <- 5*dim
+    n_iter <- 20*dim
+    
+    for(i_tre in c(1)){
+      for (strategy in names(strategies)) {
+        X <- lhsDesign(n_init, dim, seed=rep_id)$design
+        X <- maximinSA_LHS(X, T0=10, c=0.99, it=2000)$design
+        
+        set.seed(rep_id)
+        noise <- rnorm(n_init, sd=sqrt(sigma2noise))
+        y <- as.numeric(fun_current(X)) + noise
+        
+        if(strategy %in% c("tmse", "twCRPS1", "twCRPS2")){
+          fun <- function(x) {fun_current(x) + rnorm(1, sd=sqrt(sigma2noise))}
+        }else{
+          fun <- function(x) {x <- matrix(x, ncol = dim); fun_current(x) + 
+            rnorm(nrow(x), sd=sqrt(sigma2noise))}
+        }
+        
+        method.param <- strategies[[strategy]]$method.param
+        savename <- sprintf("res/%s/model_rep%02d_thr%01d_%s_it%03d.RData",
+                            fname,
+                            rep_id,
+                            i_tre,
+                            strategy,
+                            0)
+        savename2 <- sprintf("res/%s/model_rep%02d_thr%01d_%s_it%03d.RData",
+                             fname,
+                             rep_id,
+                             i_tre,
+                             strategy,
+                             n_iter)
+        if(!file.exists(savename2)){
+          for (it_start in 0:n_iter) {
+            savename <- sprintf("res/%s/model_rep%02d_thr%01d_%s_it%03d.RData",
+                                fname,
+                                rep_id,
+                                i_tre,
+                                strategy,
+                                it_start)
+            if(!file.exists(savename)){
+              break
+            }
+          }
+          if(it_start == 0){
+            savename <- sprintf("res/%s/model_rep%02d_thr%01d_%s_it%03d.RData",
+                                fname,
+                                rep_id,
+                                i_tre,
+                                strategy,
+                                it_start)
+            model <- km(
+              formula = ~1,
+              design = as.data.frame(X),
+              response = y,
+              covtype = "matern5_2",
+              nugget.estim = FALSE,
+              noise.var = rep(sigma2noise, n_init),
+              lower = rep(0.1, ncol(X)),   
+              upper = rep(2,   ncol(X)) )
+            save(model, file = savename)
+            n_start <- 1
+          }else{
+            savename <- sprintf("res/%s/model_rep%02d_thr%01d_%s_it%03d.RData",
+                                fname,
+                                rep_id,
+                                i_tre,
+                                strategy,
+                                it_start-1)
+            load(file = savename)
+            n_start <- it_start
+            X <- model@X
+            y <- model@y
+          }
+          for (it in n_start:n_iter) {
+            savename <- sprintf("res/%s/model_rep%02d_thr%01d_%s_it%03d.RData",
+                                fname,
+                                rep_id,
+                                i_tre,
+                                strategy,
+                                it)
+            res <- one_step_EGI(fun=fun,
+                                model=model,
+                                strategy=strategy,
+                                T= threshold[i_tre],
+                                new.noise.var=sigma2noise,
+                                plot_surface = FALSE,
+                                sigma2_gamma=sigma2noise,
+                                n.points = 50*dim,
+                                seed = rep_id * 10000 + it)
+            X <- rbind(X, res$x_new)
+            y <- c(y, res$y_new)
+            
+            model <- km(
+              formula = ~1,
+              design = as.data.frame(X),
+              response = y,
+              parinit = rep(1, ncol(X)),
+              covtype = "matern5_2",
+              nugget.estim = FALSE,
+              noise.var = rep(sigma2noise, nrow(X)),
+              lower = rep(0.1,   ncol(X)),   
+              upper = rep(2,   ncol(X)) )
+            
+            save(model, file = savename)
+            gc()
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+The following code is for functions that are used to assess performances.
+
+```{r}
+crps_gaussian <- function(y, mean, sd, eps = 1e-12) {
+  sd <- pmax(sd, eps)
+  z <- (y - mean) / sd
+  
+  sd * (
+    z * (2 * pnorm(z) - 1) +
+      2 * dnorm(z) -
+      1 / sqrt(pi)
+  )
+}
+
+
+twcrps1_gaussian <- function(y, mean, sd, T, eps = 1e-12) {
+  sd <- pmax(sd, eps)
+  
+  t_tilde <- (T - mean) / sd
+  y_tilde_t <- (pmax(y, T) - mean) / sd
+  
+  p_t_tilde <- pnorm(t_tilde)
+  
+  res <- sd * ( - t_tilde * p_t_tilde^2 +
+                  y_tilde_t * ( 2 *  pnorm(y_tilde_t)-1)+
+                  (2 * dnorm(y_tilde_t) - 2 * dnorm(t_tilde) * p_t_tilde)- 
+                  1 / sqrt(pi) * (1- pnorm(t_tilde * sqrt(2))))
+  return(res)
+}
+
+
+twcrps2_gaussian <- function(y, mean, sd, T, eps = 1e-12, sigma2_gamma = 1) {
+  sd <- pmax(sd, eps)
+  m <- mean - T
+  
+  Sigma_1 <- matrix(c(sigma2_gamma + sd^2, sigma2_gamma, sigma2_gamma, sigma2_gamma + sd^2),
+                    nrow = 2, ncol = 2)
+  Sigma_2 <- matrix(c(sigma2_gamma + sd^2, sigma2_gamma, sigma2_gamma, sigma2_gamma),
+                    nrow = 2, ncol = 2)
+  term_1 <- as.numeric(mvtnorm::pmvnorm(lower = c(-Inf, -Inf), upper = c(0, 0), 
+                                        mean  = c(m, m), sigma = Sigma_1))
+  term_2 <- as.numeric(mvtnorm::pmvnorm(lower = c(-Inf, -Inf), upper = c(0, 0), 
+                                        mean  = c(m, y - T), sigma = Sigma_2))
+  
+  return(term_1 - 2* term_2 + pnorm((T - y)/sqrt(sigma2_gamma)))
+}
+
+
+```
+
+The following loop evaluates the performances accross the benchmark.
+```{r eval=FALSE}
+library(randtoolbox)
+library(data.table)
+
+n_rep <- 10
+file_res <- "./res/combined_metrics.csv"
+for(rep_id in seq(n_rep)){
+  for(fname in names(benchmark_funs)){
+    fun <- benchmark_funs[[fname]]$fun
+    domain <- benchmark_funs[[fname]]$domain
+    threshold <-  benchmark_funs[[fname]]$threshold
+    dim <-  benchmark_funs[[fname]]$dim
+    sigma2_gamma <-  benchmark_funs[[fname]]$sigma2noise
+    
+    set.seed(rep_id)
+    
+    n_test <- 1000 *dim 
+    n_init <- 5*dim
+    n_iter <- 20*dim
+    
+    Xtest <- sobol(
+      n = n_test,
+      dim = dim,
+      seed = 123456,
+      normal = FALSE
+    )
+    for(i_tre in c(1)){
+      for (strat in names(strategies)) {
+        strategy <- strategies[[strat]]$method
+        method.param <- strategies[[strat]]$method.param
+        thre <- threshold[i_tre]
+        report <- data.frame()
+        savename2 <- sprintf("res/%s/model_rep%02d_thr%01d_%s_all_it.csv",
+                             fname,
+                             rep_id,
+                             i_tre,
+                             strat)
+        if(!file.exists(savename2)){
+          cat(savename2, "\n")
+          for (it in 0:n_iter) {
+            savename <- sprintf("res/%s/model_rep%02d_thr%01d_%s_it%03d.RData",
+                                fname,
+                                rep_id,
+                                i_tre,
+                                strat,
+                                it)
+            if(file.exists(savename)){
+              load(file = savename)
+              pred <- predict_nobias_km(
+                object = model,
+                newdata = Xtest,
+                type = "UK",
+                se.compute = TRUE
+              )
+              mn = pred$mean
+              sn = pred$sd
+              
+              pn <- excursion_probability(
+                mn = mn,
+                sn = sn,
+                T = thre
+              )
+              alpha_v <- KrigInv:::vorob_threshold(pn)
+              class_vorob <- as.integer(pn >= alpha_v)
+              
+              y_true <- benchmark_funs[[fname]]$fun(Xtest)
+              class_true <- as.integer(y_true >= thre)
+              
+              
+              TP <- sum(class_vorob == 1 & class_true == 1)
+              TN <- sum(class_vorob == 0 & class_true == 0)
+              FP <- sum(class_vorob == 1 & class_true == 0)
+              FN <- sum(class_vorob == 0 & class_true == 1)
+              sensitivity = TP / (TP + FN)
+              precision = TP / (TP + FP)
+              
+              rmse_all <- sqrt(mean((mn - y_true)^2))
+              idx_true <- which(class_true == 1)
+              rmse_true_class <- if (length(idx_true) > 0) { 
+                sqrt(mean((mn[idx_true] - y_true[idx_true])^2))
+              } else { NA }
+              idx_vorob <- which(class_vorob == 1)
+              rmse_vorob_class <- if (length(idx_vorob) > 0) { 
+                sqrt(mean((mn[idx_vorob] - y_true[idx_vorob])^2))
+              } else { NA }
+              
+              CRPS1 <- sapply(seq(n_test), function(i){
+                crps_gaussian(y_true[i], mn[i], sn[i])
+              })
+              
+              twCRPS1 <- sapply(seq(n_test), function(i){
+                twcrps1_gaussian(y=y_true[i], 
+                                 mean=mn[i], sd=sn[i], T=thre)
+              })
+              
+              twCRPS2 <- sapply(seq(n_test), function(i){
+                twcrps2_gaussian(y=y_true[i], 
+                                 mean=mn[i], sd=sn[i], T=thre, 
+                                 sigma2_gamma = sigma2_gamma)
+              })
+              
+              report_one_row <- data.frame(
+                n = model@n,
+                rep_id = rep_id,
+                i_tre = i_tre,
+                fun = fname,
+                strat=strat,
+                
+                TP = TP,
+                TN = TN,
+                FP = FP,
+                FN = FN,
+                sensitivity = sensitivity,
+                precision = precision,
+                
+                rmse_all = rmse_all,
+                rmse_true_class = rmse_true_class,
+                rmse_vorob_class = rmse_vorob_class,
+                
+                crps_mean = mean(CRPS1, na.rm = TRUE),
+                crps_median = median(CRPS1, na.rm = TRUE),
+                crps_q10 = as.numeric(quantile(CRPS1, 0.10, na.rm = TRUE)),
+                crps_q25 = as.numeric(quantile(CRPS1, 0.25, na.rm = TRUE)),
+                crps_q75 = as.numeric(quantile(CRPS1, 0.75, na.rm = TRUE)),
+                crps_q90 = as.numeric(quantile(CRPS1, 0.90, na.rm = TRUE)),
+                
+                twcrps1_mean = mean(twCRPS1, na.rm = TRUE),
+                twcrps1_median = median(twCRPS1, na.rm = TRUE),
+                twcrps1_q10 = as.numeric(quantile(twCRPS1, 
+                                                  0.10, 
+                                                  na.rm = TRUE)),
+                twcrps1_q25 = as.numeric(quantile(twCRPS1, 
+                                                  0.25, na.rm = TRUE)),
+                twcrps1_q75 = as.numeric(quantile(twCRPS1, 
+                                                  0.75, 
+                                                  na.rm = TRUE)),
+                twcrps1_q90 = as.numeric(quantile(twCRPS1, 
+                                                  0.90, 
+                                                  na.rm = TRUE)),
+                twcrps2_mean = mean(twCRPS2, na.rm = TRUE),
+                twcrps2_median = median(twCRPS2, na.rm = TRUE),
+                twcrps2_q10 = as.numeric(quantile(twCRPS2, 
+                                                  0.10, 
+                                                  na.rm = TRUE)),
+                twcrps2_q25 = as.numeric(quantile(twCRPS2, 
+                                                  0.25, 
+                                                  na.rm = TRUE)),
+                twcrps2_q75 = as.numeric(quantile(twCRPS2, 
+                                                  0.75, 
+                                                  na.rm = TRUE)),
+                twcrps2_q90 = as.numeric(quantile(twCRPS2, 
+                                                  0.90, 
+                                                  na.rm = TRUE))
+              )
+              report <- rbind(report, report_one_row)
+            }
+          }
+          if(nrow(report)==(n_iter+1)){
+            fwrite(report, file=savename2)
+            gc()
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+
+The following code compiles the results for each setting.
+```{r eval=FALSE}
+library(data.table)
+n_rep <- 10
+df <- data.frame()
+for(rep_id in seq(n_rep)){
+  for(fname in names(benchmark_funs)){
+    fun <- benchmark_funs[[fname]]$fun
+    domain <- benchmark_funs[[fname]]$domain
+    threshold <-  benchmark_funs[[fname]]$threshold
+    dim <-  benchmark_funs[[fname]]$dim
+    sigma2noise <-  benchmark_funs[[fname]]$sigma2noise
+    
+    set.seed(rep_id)
+    
+    n_init <- 5*dim
+    n_iter <- 20*dim
+    
+    for(i_tre in seq(3)){
+      for (strat in names(strategies)) {
+        savename2 <- sprintf("res/%s/model_rep%02d_thr%01d_%s_all_it.csv",
+                             fname,
+                             rep_id,
+                             i_tre,
+                             strat)
+        if(file.exists(savename2)){
+          report <- read.csv(file=savename2)
+          df <- rbind(df, report)
+          gc()
+        }
+      }
+    }
+  }
+}
+fwrite(df, file="./res/combined_metrics.csv")
+```
+
+# Results visualisation
+
+This section presents the empirical performance of the competing sequential design criteria. Results are aggregated over the Monte Carlo replications and displayed as a function of the sequential enrichment step.
+
+```{r}
+df <- read.csv("./res/combined_metrics.csv")
+
+visu_benchmark <- function(fname, df){
+  metric_cols <- c(
+    "twcrps1_mean",
+    "rmse_vorob_class",
+    "precision",
+    "twcrps2_mean",
+    "rmse_true_class",
+    "sensitivity",
+    "crps_mean",
+    "rmse_all"
+  )
+  
+  metric_labels <- c(
+    twcrps1_mean = "bar(twCRPS)[gamma[1]]",
+    rmse_vorob_class = "RMSE[p]",
+    precision = "Precision",
+    twcrps2_mean = "bar(twCRPS)[gamma[2]]",
+    rmse_true_class = "RMSE[Gamma]",
+    sensitivity = "Sensitivity",
+    crps_mean = "bar(CRPS)",
+    rmse_all = "RMSE"
+  )
+  
+  # desired order
+  strat_levels <- c(
+    "random",
+    "tmse",
+    "timse",
+    "sur",
+    "twCRPS1",
+    "twCRPS2",
+    "ItwCRPS1",
+    "ItwCRPS2"
+  )
+  
+  # custom colors
+  strat_colors <- c(
+    random     = "black",
+    tmse       = "cyan4",
+    timse      = "cornflowerblue",
+    sur        = "chartreuse3",
+    twCRPS1    = "orange",
+    twCRPS2    = "tomato2",
+    ItwCRPS1   = "gold2",
+    ItwCRPS2   = "red3"
+  )
+  
+  # custom linetypes
+  strat_linetypes <- c(
+    random     = "dotted",
+    tmse       = "dashed",
+    timse      = "dashed",
+    sur        = "dashed",
+    twCRPS1    = "solid",
+    twCRPS2    = "solid",
+    ItwCRPS1   = "solid",
+    ItwCRPS2   = "solid"
+  )
+  
+  lwd_int <- 0.9
+  lwd_pt <- 0.5
+  strat_linewidths <- c(
+    random    = lwd_pt,
+    tmse      = lwd_pt,
+    timse     = lwd_int,
+    sur       = lwd_int,
+    twCRPS1   = lwd_pt,
+    twCRPS2   = lwd_pt,
+    ItwCRPS1  = lwd_int,
+    ItwCRPS2  = lwd_int
+  )
+  
+  threshold <-  (benchmark_funs[[fname]]$threshold)[1]
+  df_plot <- df %>%
+    dplyr::filter(fun == fname) %>%
+    dplyr::select(n, strat, dplyr::all_of(metric_cols)) %>%
+    tidyr::pivot_longer(
+      cols = dplyr::all_of(metric_cols),
+      names_to = "metric",
+      values_to = "value"
+    ) %>%
+    dplyr::mutate(
+      metric = factor(metric, levels = metric_cols),
+      metric_label = factor(
+        metric_labels[as.character(metric)],
+        levels = metric_labels[metric_cols] 
+      )
+    ) %>%
+    dplyr::group_by(n, strat, metric, metric_label) %>%
+    dplyr::summarise (
+      value = mean(value), .groups="keep"
+    )
+  if(nrow(df_plot)>0){
+    plot <-       p <- ggplot(df_plot,
+                              aes(x = n,
+                                  y = value,
+                                  colour = strat,
+                                  linetype = strat,
+                                  linewidth  = strat,
+                                  group = strat)) +
+      geom_line(alpha = 0.9) +
+      facet_wrap(~ metric_label,
+                 scales = "free_y",
+                 ncol = 3,
+                 labeller = label_parsed) +
+      scale_color_manual(values = strat_colors,
+                         breaks = strat_levels) +
+      scale_linetype_manual(values = strat_linetypes,
+                            breaks = strat_levels) +
+      scale_linewidth_manual(values = strat_linewidths, 
+                             breaks = strat_levels) +
+      theme_minimal() + 
+      ggtitle(paste0("Function: ", fname, 
+                     ", threshold = ", threshold))
+    show(plot)
+    ggsave(plot, 
+           file = paste0("./Figures/diagnostics_", fname, ".png"),
+           width=6, height=4)
+  }
+}
+```
+
+
+
+## Branin function
+
+Figure \@ref(fig:branin-benchmark) presents the benchmark results obtained on the branin function across the different sequential enrichment criteria.
+
+```{r branin-benchmark, fig.cap="Benchmark results for the Branin function. Results are averaged over the Monte Carlo replications and displayed as a function of the sequential enrichment step. The dotted black line corresponds to the non-adaptive random design strategy. Dashed lines in green-blue tones correspond to existing benchmark criteria (TMSE, TIMSE, and SUR), while solid lines in orange-red tone correspond to the proposed twCRPS-based criteria. Integrated criteria are displayed using thicker lines, whereas pointwise criteria are displayed using thinner lines.", fig.width=12, fig.height=7, out.width='100%'}
+
+visu_benchmark("branin", df)
+```
+## Hartmann 3D function
+
+Figure \@ref(fig:hartmann3-benchmark) presents the benchmark results obtained on the Hartmann-3D function across the different sequential enrichment criteria.
+
+```{r hartmann3-benchmark, fig.cap="Benchmark results for the Hartmann-3D function. Results are averaged over the Monte Carlo replications and displayed as a function of the sequential enrichment step. The dotted black line corresponds to the non-adaptive random design strategy. Dashed lines in green-blue tones correspond to existing benchmark criteria (TMSE, TIMSE, and SUR), while solid lines in orange-red tone correspond to the proposed twCRPS-based criteria. Integrated criteria are displayed using thicker lines, whereas pointwise criteria are displayed using thinner lines.", fig.width=12, fig.height=7, out.width='100%'}
+
+visu_benchmark("hartmann3", df)
+```
+
+
+
+## Borehole function
+
+Figure \@ref(fig:borehole-benchmark) presents the benchmark results obtained on the borehole function across the different sequential enrichment criteria.
+
+```{r borehole-benchmark, fig.cap="Benchmark results for the borehole function. Results are averaged over the Monte Carlo replications and displayed as a function of the sequential enrichment step. The dotted black line corresponds to the non-adaptive random design strategy. Dashed lines in green-blue tones correspond to existing benchmark criteria (TMSE, TIMSE, and SUR), while solid lines in orange-red tone correspond to the proposed twCRPS-based criteria. Integrated criteria are displayed using thicker lines, whereas pointwise criteria are displayed using thinner lines.", fig.width=12, fig.height=7, out.width='100%'}
+
+visu_benchmark("borehole", df)
+```
+
+
+
+## Wingweight function
+
+Figure \@ref(fig:wingweight-benchmark) presents the benchmark results obtained on the wingweight function across the different sequential enrichment criteria.
+
+```{r wingweight-benchmark, fig.cap="Benchmark results for the wingweight function. Results are averaged over the Monte Carlo replications and displayed as a function of the sequential enrichment step. The dotted black line corresponds to the non-adaptive random design strategy. Dashed lines in green-blue tones correspond to existing benchmark criteria (TMSE, TIMSE, and SUR), while solid lines in orange-red tone correspond to the proposed twCRPS-based criteria. Integrated criteria are displayed using thicker lines, whereas pointwise criteria are displayed using thinner lines.", fig.width=12, fig.height=7, out.width='100%'}
+
+visu_benchmark("wingweight", df)
+```
+
+# Interpretation and conclusion
+
+Overall, the benchmark results confirm that the proposed twCRPS-based acquisition criteria constitute competitive alternatives to existing targeted sequential design strategies. Across the four benchmark functions, the proposed methods consistently outperform the non-adaptive random design and achieve performance comparable to, or better than, established criteria such as TMSE, TIMSE, and SUR on most excursion-oriented metrics, frequently ranking among the best-performing methods.
+
+It is important to note that the proposed criteria are designed for targeted excursion-set learning rather than global prediction over the entire input domain. Consequently, the adaptive strategies, both establised criteria and proposed twCRPS-based criteria, do not necessarily achieve the best performance on global metrics such as RMSE or CRPS. In fact, for all functions but Branin, the non-adaptive random design better values for the global measures.
+
+This behaviour is expected. Random designs distribute evaluations throughout the input space and therefore favour a homogeneous reduction of global prediction error. In contrast, targeted sequential design deliberately concentrates evaluations in regions that are most informative for excursion-set reconstruction, namely near the threshold of interest. As a result, some global predictive accuracy may be sacrificed in exchange for improved performance on excursion-oriented metrics, and excursion-set reconstruction errors. The benchmark results therefore illustrate the classical trade-off between global prediction and targeted learning, and confirm that the proposed criteria allocate computational resources efficiently toward the quantities that motivate the design objective.
+
+Interestingly, the differences between acquisition criteria become substantially more visible as the input dimension increases. On the Branin benchmark, many strategies exhibit similar performance, which is not unexpected given the simplicity and low dimensionality of the problem. In contrast, the Borehole and Wingweight functions provide a more discriminating assessment of sequential design strategies, and it is on these higher-dimensional problems that the benefits of the proposed twCRPS-based criteria are most apparent. In particular, the variants of twCRPS1 (pointwise and integrated) often emerge among the strongest performers on the engineering benchmarks, suggesting that accounting for the global impact of a candidate evaluation becomes increasingly beneficial as the complexity of the excursion set grows.
+
+Finally, no single acquisition criterion uniformly dominates all performance measures, reflecting the fact that the considered metrics quantify different aspects of excursion-set reconstruction. Nevertheless, the proposed twCRPS criteria provide a favourable compromise between accurate prediction in the region of interest and overall excursion-set identification. These experiments therefore support the practical relevance and robustness of the proposed approach beyond the Photoswitch application considered in the main manuscript.
