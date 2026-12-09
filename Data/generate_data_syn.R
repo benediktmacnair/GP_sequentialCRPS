@@ -11,7 +11,7 @@ lapply(packages, library, character.only = TRUE)
 
 # load original dataset
 # https://github.com/Ryan-Rhys/The-Photoswitch-Dataset
-data <- read.csv("data.csv", row.names=1)
+data <- read.csv("Data/data.csv", row.names=1)
 data[, 1:ncol(data)] <- lapply(data[, 1:ncol(data)], as.numeric)
 colnames(data) <- c(paste0 ("x", seq(ncol(data)-1)), 'response')
 nvar <- ncol(data)-1

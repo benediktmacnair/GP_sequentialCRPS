@@ -1,2 +1,7 @@
 .venv/*
-Sequential/
+./Sequential/*
+./Data/*
+.Rproj.user
+*.png
+*.csv
+temp.py

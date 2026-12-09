@@ -193,6 +193,7 @@ GPevolve <- function(sequential, test_ind, data, nr_seq, k1 = 33){
     pred_results <- predict(object=fit, newdata = test_fin)
     pred_mean <- pred_results$mean
     pred_sd <- pred_results$sd 
+    print(pred_sd)
     
     # evaluation original (noisy)
     if(vers == 'ori'){
@@ -363,7 +364,9 @@ if(para == FALSE){
   foreach(ss = 1:length(seq_str))%dopar%{
     sequential = seq_str[ss]
     for(r in 91:nr_tests){
+    debug(GPevolve)
     xx <- GPevolve(sequential, test_ind = r, data, nr_seq, k1 = 33)
     write.csv(xx, file=paste(sequential, vers, nr_train, nr_validate, r, 'results.txt', sep='_'), row.names = FALSE)   
   }  }
 }
+
